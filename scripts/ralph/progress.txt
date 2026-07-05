@@ -9,6 +9,8 @@ Started: Sun Jul  5 19:54:35 CST 2026
 - UndoManager stack changes must dirty the canvas via `engine.markDirty()` (the rAF loop skips redraws when not dirty). The undo layer is wired in App's async setup AFTER `persistence.whenSynced` resolves, so the initial IndexedDB load is not recorded as an undo step.
 - Canvas redraw / reactivity is pull-based: stores expose `subscribe(cb)` and call `engine.markDirty()`; React UI uses small `useSyncExternalStore`-style hooks (`useTool`, etc.). Toolbar keydown handlers guard against firing while focused in INPUT/TEXTAREA/contenteditable.
 - Undo/redo UI reactivity: `subscribeUndoRedo` + `canUndo()`/`canRedo()` plug straight into `useSyncExternalStore` (booleans are stable snapshots) — no extra store wrapper needed. Toolbar undo/redo buttons reuse this; disabled = gray (#c0c0c0) + `pointerEvents:'none'` + `disabled` attr.
+- TextEditor `finish()` must commit exactly once per edit session: it is reachable from both Escape (`onKeyDown`) and blur (`onBlur`), and `editingStore.clear()` unmounts the textarea which fires blur synchronously. A `committedRef` guard prevents the double `doc.update`, which otherwise creates a flaky redundant undo step. See `src/components/CLAUDE.md`.
+- Text editing UX: with the **text tool** active, double-clicking existing text creates a NEW text element on top (the dblclick's mousedown fires `onDown`→`createTextAt` before `onDblClick` can hit-test). To EDIT existing text, switch to the **select tool** first, then double-click.
 
 ## 2026-07-05 - US-001
 - Implemented the Yjs UndoManager layer for the undo/redo feature.
@@ -50,4 +52,25 @@ Started: Sun Jul  5 19:54:35 CST 2026
   - To find the top toolbar in DOM queries/tests: it's the only `position:fixed` div with ≥10 `<button>` children. Filter `document.querySelectorAll('div')` by `getComputedStyle(d).position === 'fixed'` then by button count.
   - Playwright is installed globally via `@playwright/test` but the importable `playwright` module lives in the npx cache at `/Users/me/.npm/_npx/e41f203b7505f1fb/node_modules/`. To run an ESM script that imports `playwright`, place the script INSIDE that node_modules dir (ESM resolution walks up from the file). Browser binaries are in `~/Library/Caches/ms-playwright/`.
   - The dev server may land on :5174 if :5173 is occupied by a stale process from a prior run — always read the actual port from the vite log / `curl` both.
+---
+
+## 2026-07-05 - US-004
+- Verified and hardened text-editing undo/redo integration. The existing `commitText` → `doc.update()` path (transacted with `localOrigin()` since US-001) is already captured by the local UndoManager, so undo/redo of text edits works end-to-end. Fixed a real double-commit bug that was making undo granularity flaky.
+- Files changed:
+  - `src/components/TextEditor.tsx`: added a `committedRef` (useRef(false), reset when a new edit session starts) that guards `finish()` so each session commits exactly once. Without it, Escape→`finish()`→`editingStore.clear()` unmounts the textarea, which fires `onBlur`→`finish()` again, writing a redundant second `doc.update` that lands as a separate no-op undo step and makes undo of a text edit flaky (first undo pops the redundant step instead of reverting the text). This directly satisfies the "captured as a single undo step" criterion.
+  - `src/components/CLAUDE.md` (new): documents the commit-once guard and the stale-`value`-on-re-edit timing, for future text-editor work.
+- Quality checks: `npm run typecheck` ✓, `npm run lint` ✓.
+- Browser verification (Playwright, dev server on :5173, fresh room per run): three flows, each run on a fresh page to avoid shared doc state —
+  1. create "hello" → edit to "world" (select tool + dblclick) → Ctrl+Z → re-edit reads "hello" ✓ (undo stack 2→1, redo 0→1; doc snapshot shows "hello").
+  2. same setup → Ctrl+Z → Ctrl+Shift+Z → re-edit reads "world" ✓ (redo re-applies the edit).
+  3. same setup → Ctrl+Z → re-edit reads text "hello" AND computed font-size 20px ✓ (fontSize is never changed by `commitText`, so undo preserves it).
+  Ran the full suite 5× consecutively, all PASS (stable after the double-commit fix + a stabilizing read in the test).
+- **Learnings for future iterations:**
+  - **TextEditor double-commit (key gotcha):** `finish()` is reachable from Escape AND blur; `editingStore.clear()` triggers a synchronous blur on unmount. Always guard commit-once per edit session. Full notes in `src/components/CLAUDE.md`.
+  - **Editing existing text vs creating new:** the text tool stays active after committing (the textarea stops Escape propagation, so the global escape→select handler does NOT fire). Double-clicking existing text while the text tool is active creates a NEW text element on top (mousedown `onDown`→`createTextAt` runs before `onDblClick`'s hit-test). To edit existing text, switch to the select tool first, then double-click.
+  - **captureTimeout=500ms merges quick commits:** a text `add` and its first `commit` within 500ms merge into one undo step (net effect = element with the committed text) — fine. But two distinct text commits within 500ms also merge; in tests, wait >500ms between commits to get separate undo steps (mirrors real usage where edits are seconds apart).
+  - **Stale `value` state on re-edit:** after an undo/redo changes the doc while the editor is closed, the textarea's React `value` state is stale until the "start editing" effect re-loads `el.text` a frame after mount. Tests reading `textarea.value` right after opening the editor must poll until the value stabilizes; the committed doc value is always correct.
+  - **Playwright + React state flush:** `fill()` sets the DOM value but React's `value` state (read by `finish()`'s closure) flushes asynchronously. Wait ~150ms after `fill` before pressing Escape, or `finish()` commits the stale value. The same applies to any test that triggers a handler closing over React state.
+  - **page.goto with only a hash change does NOT reload the SPA** (the app's room is read once in App's useEffect). For a truly fresh doc per test, create a NEW browser page (`browser.newPage()`) per run instead of reusing one page across gotos.
+  - Vite HMR does not always fully apply a React-component edit to live module state (undo managers persisted with stale behavior after a TextEditor edit). Restart the dev server (`pkill -f vite && npm run dev`) before re-running browser verification after code changes.
 ---

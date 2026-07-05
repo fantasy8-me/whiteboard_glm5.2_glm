@@ -15,6 +15,12 @@ export function TextEditor({ engineRef, docRef }: Props) {
   const [, setTick] = useState(0)
   const [value, setValue] = useState('')
   const taRef = useRef<HTMLTextAreaElement>(null)
+  // Guards against double-committing: `finish()` is reachable from both the
+  // Escape key handler and the textarea's onBlur. Clearing the editor unmounts
+  // the textarea, which fires blur synchronously — without this guard each
+  // commit would be written twice, and the redundant second write lands as a
+  // separate (no-op) undo step that breaks undo granularity.
+  const committedRef = useRef(false)
 
   const engine = engineRef.current
   const doc = docRef.current
@@ -30,6 +36,7 @@ export function TextEditor({ engineRef, docRef }: Props) {
     if (!editing || !doc) return
     const el = doc.get(editing.id)
     if (!el || el.type !== 'text') return
+    committedRef.current = false
     setValue(el.text)
     // focus on next tick so the textarea is mounted
     requestAnimationFrame(() => {
@@ -51,6 +58,8 @@ export function TextEditor({ engineRef, docRef }: Props) {
   const widthPx = Math.max(measured.width * vp.zoom, 20)
 
   const finish = () => {
+    if (committedRef.current) return
+    committedRef.current = true
     commitText(doc, editing.id, value, editing.isNew)
     editingStore.clear()
   }
