@@ -1,17 +1,19 @@
 {
   "project": "Online Collaborative Whiteboard",
-  "branchName": "ralph/online-whiteboard-mvp",
-  "description": "在线协作白板 MVP（Excalidraw 风格）—— 多人实时协作、基础形状与文本绘制、无限画布、本地持久化。前端 React + HTML Canvas 自绘，协作用 Yjs CRDT + y-websocket 无状态中继，持久化用 y-indexeddb。",
+  "branchName": "ralph/freehand-drawing",
+  "description": "自由绘制工具包（画笔/荧光笔/橡皮擦）—— 拖拽绘制自由曲线、存储为 points 数组、RDP 简化渲染、荧光笔半透明粗笔触、橡皮擦删除笔触及其他元素、选中/移动/缩放支持",
   "userStories": [
     {
       "id": "US-001",
-      "title": "项目脚手架与开发环境",
-      "description": "As a developer, I want a runnable React + Canvas project skeleton so that I can start building the whiteboard.",
+      "title": "新增 freehand 元素类型到数据模型",
+      "description": "As a developer, I need a freehand element type so that freehand strokes can be stored in and read from the Yjs document.",
       "acceptanceCriteria": [
-        "使用 Vite 初始化 React + TypeScript 项目",
-        "配置 ESLint，tsc --noEmit 通过",
-        "npm run dev 可在浏览器打开空白应用，全屏铺满",
-        "目录结构清晰：src/components、src/canvas、src/collab、src/store",
+        "在 ElementType union 中添加 'freehand'",
+        "定义 FreehandElement 接口：id/type:'freehand'/strokeColor/strokeWidth/opacity/points:number[]（扁平交替坐标数组 [x,y,x,y,...]）",
+        "在 ElementField 添加 'points' 和 'opacity'",
+        "将 FreehandElement 加入 WhiteboardElement union",
+        "更新 ymapToElement() 和 writeElementToYMap() 处理 freehand 类型（无 x/y/w/h 几何字段，仅 points + opacity）",
+        "FreehandElement 不作为 ShapeElement 子类型，bounds 在渲染时从 points 动态计算",
         "Typecheck passes"
       ],
       "priority": 1,
@@ -20,15 +22,15 @@
     },
     {
       "id": "US-002",
-      "title": "Canvas 渲染引擎与无限画布",
-      "description": "As a user, I want an infinite canvas that I can pan and zoom so that I can draw in any area.",
+      "title": "画笔工具 — 自由绘制笔触",
+      "description": "As a user, I want to select a pen tool and drag on the canvas to draw freehand strokes.",
       "acceptanceCriteria": [
-        "HTML Canvas 全屏铺满并随窗口尺寸自适应",
-        "鼠标滚轮以光标为中心缩放，缩放范围 0.1x ~ 10x",
-        "空白处拖拽（或按住空格/中键）可平移视口",
-        "画布坐标与世界坐标转换正确，缩放/平移后绘制位置准确",
-        "适配 devicePixelRatio，Retina 屏不模糊",
-        "实现 requestAnimationFrame 渲染循环与脏标记避免无谓重绘",
+        "在 Tool union 中添加 'freehand' 工具",
+        "在 Toolbar 添加画笔按钮：图标 ✏，label '画笔'，快捷键 p",
+        "InteractionController 新增 freehand 模式：onDown 初始化 points 数组（[world.x, world.y]），onMove 追加坐标到 points 并设置 preview 为临时 FreehandElement（实时预览），onUp 将完整 points 数组通过 doc.add() 提交",
+        "笔触使用 colorStore.getStroke() 颜色，strokeWidth=2，opacity=1",
+        "画笔工具绘制完成后保持选中（不自动切回选择工具），支持 Esc 键切回选择工具",
+        "preview 笔触通过 InteractionController.preview 暴露，由 worldRenderer 绘制（复用现有预览机制）",
         "Typecheck passes",
         "Verify in browser using dev-browser skill"
       ],
@@ -38,14 +40,14 @@
     },
     {
       "id": "US-003",
-      "title": "Yjs 文档模型（数据源与渲染订阅）",
-      "description": "As a developer, I want the canvas elements stored in a Yjs document as the single source of truth so that collaboration and persistence share one data model.",
+      "title": "渲染自由笔触并简化平滑",
+      "description": "As a user, I want freehand strokes to look smooth rather than jagged, without bloating the stored data.",
       "acceptanceCriteria": [
-        "引入 Yjs，使用 Y.Map 存储元素，每个元素为 Y.Map（含 id/type/几何/样式字段）",
-        "定义元素类型：rectangle/ellipse/diamond 用 x/y/width/height；line/arrow 用 x1/y1/x2/y2；text 用 x/y/width/height + text/fontSize",
-        "订阅 Yjs 文档变更，变更后触发 Canvas 重绘",
-        "种子一个测试元素到文档，Canvas 能正确渲染该元素证明管线连通",
-        "元素的增删改均通过 Yjs 文档操作",
+        "在新增文件 src/canvas/simplify.ts 中实现 RDP 简化算法 simplifyPoints(points: number[], epsilon: number): number[]",
+        "drawElement() 添加 'freehand' 分支：读取原始 points，用 epsilon=1.5/zoom 的 RDP 简化，绘制平滑折线（ctx.lineJoin='round'，ctx.lineCap='round'），应用 ctx.globalAlpha=el.opacity",
+        "笔触宽度以世界单位渲染（el.strokeWidth，不除以 zoom），与画布缩放同步",
+        "荧光笔（opacity<1）在 worldRenderer 中先于其他元素绘制，不透明笔触后于其他元素绘制",
+        "简化仅在渲染时执行，Yjs 中存储完整原始点数据以保证 CRDT 完整性",
         "Typecheck passes",
         "Verify in browser using dev-browser skill"
       ],
@@ -55,13 +57,14 @@
     },
     {
       "id": "US-004",
-      "title": "本地持久化（y-indexeddb）",
-      "description": "As a user, I want the canvas state to survive a page refresh so that I can continue editing.",
+      "title": "荧光笔工具",
+      "description": "As a user, I want a highlighter tool that draws thick, semi-transparent strokes over existing content so that I can annotate like a physical highlighter.",
       "acceptanceCriteria": [
-        "引入 y-indexeddb，按房间 id 持久化 Yjs 文档到 IndexedDB",
-        "刷新页面后从 IndexedDB 恢复并立即渲染（无需等服务器）",
-        "不同房间 id 的数据相互隔离",
-        "房间 id 从 URL 读取（无 id 时使用默认 'local' 房间）",
+        "在 Tool union 中添加 'highlighter' 工具",
+        "在 Toolbar 添加荧光笔按钮：icon 🖍，label '荧光笔'，shortcut h",
+        "荧光笔使用与画笔相同的 freehand 绘制交互，但创建的 FreehandElement 使用 strokeWidth=20、opacity=0.3（通过常量配置），strokeColor 来自 colorStore",
+        "荧光笔笔触通过 US-003 的渲染排序机制绘制在其他元素之下",
+        "荧光笔工具与画笔一样保持持续绘制模式（不自动切换），Esc 切回选择",
         "Typecheck passes",
         "Verify in browser using dev-browser skill"
       ],
@@ -71,15 +74,16 @@
     },
     {
       "id": "US-005",
-      "title": "绘制基础形状",
-      "description": "As a user, I want to pick a shape tool and drag on the canvas to draw basic shapes so that I can create diagrams.",
+      "title": "橡皮擦工具",
+      "description": "As a user, I want to drag an eraser across the canvas to delete freehand strokes or any elements under the cursor.",
       "acceptanceCriteria": [
-        "工具栏包含工具：选择、矩形、椭圆、菱形、直线、箭头",
-        "选中形状工具后在画布按下拖拽到松开绘制出对应形状并存入 Yjs 文档",
-        "形状字段：id、type、x/y/width/height（线条为 x1/y1/x2/y2）、strokeColor、fillColor、strokeWidth",
-        "直线/箭头由两点定义，箭头终点带箭头头",
-        "默认样式：黑色描边、透明填充、2px 线宽",
-        "绘制完毕后自动切回选择工具",
+        "在 Tool union 中添加 'eraser' 工具",
+        "在 Toolbar 添加橡皮擦按钮：icon ⌫，label '橡皮擦'，shortcut e",
+        "InteractionController 新增 erase 模式：onMove 以橡皮擦圆（半径 12/zoom 世界单位）检测相交元素",
+        "FreehandElement 擦除：若橡皮擦圆与笔触 bounds 相交且任意线段距离 < eraserRadius+tolerance，删除整个笔触元素",
+        "非 freehand 元素擦除：若橡皮擦圆心命中元素（hitTestPoint），删除该元素",
+        "橡皮擦光标渲染为可见圆形（半径 ~12 屏幕像素），跟随指针",
+        "橡皮擦工具保持持续擦除模式（不自动切换），Esc 切回选择",
         "Typecheck passes",
         "Verify in browser using dev-browser skill"
       ],
@@ -89,116 +93,19 @@
     },
     {
       "id": "US-006",
-      "title": "选中、删除与框选",
-      "description": "As a user, I want to click to select elements, box-select multiple, and delete them so that I can manage canvas content.",
+      "title": "画笔元素的选中、移动、缩放与删除",
+      "description": "As a user, I want to select, move, resize, and delete freehand strokes just like other elements.",
       "acceptanceCriteria": [
-        "点击元素选中，显示选中边框（蓝色虚线）",
-        "点击空白处取消选中",
-        "在空白处拖拽框出矩形，框内元素被多选",
-        "按 Delete/Backspace 删除当前选中元素（从 Yjs 文档移除）",
-        "命中检测使用世界坐标正确判断点是否在元素内",
+        "hitTestPoint() 处理 'freehand' 类型：检查测试点距折线各线段的距离是否 < tolerance + strokeWidth/2",
+        "elementBounds() 从 points 数组计算 freehand 元素的包围盒（min/max x,y）",
+        "选中支持：点击选中、框选多选、点击空白处取消选中 — 复用现有选择/取消逻辑",
+        "移动支持：拖拽笔触 body 时通过 doc.update() 对所有 points 值加上 dx/dy 偏移",
+        "缩放支持：8 个调整手柄，缩放时将所有 points 坐标按 newWidth/oldWidth 和 newHeight/oldHeight 比例变换，同时按比例缩放 strokeWidth",
+        "删除支持：按 Delete/Backspace 键删除选中笔触 — 复用现有删除逻辑",
         "Typecheck passes",
         "Verify in browser using dev-browser skill"
       ],
       "priority": 6,
-      "passes": true,
-      "notes": ""
-    },
-    {
-      "id": "US-007",
-      "title": "移动与缩放元素",
-      "description": "As a user, I want to drag to move and use handles to resize selected elements so that I can modify them.",
-      "acceptanceCriteria": [
-        "选中元素显示 8 个调整手柄（4 角 + 4 边中点）",
-        "拖拽元素本体可移动（更新 Yjs 文档几何字段）",
-        "拖拽角/边手柄可缩放元素；线条用两端点手柄调整",
-        "移动/缩放时形状不变形错位（坐标系正确）",
-        "操作通过 Yjs 文档写入以保证后续协作同步",
-        "Typecheck passes",
-        "Verify in browser using dev-browser skill"
-      ],
-      "priority": 7,
-      "passes": true,
-      "notes": ""
-    },
-    {
-      "id": "US-008",
-      "title": "文本元素与编辑",
-      "description": "As a user, I want to add and edit text on the canvas so that I can annotate shapes.",
-      "acceptanceCriteria": [
-        "工具栏含\"文本\"工具；选中后单击画布在该位置创建文本框并进入编辑态",
-        "双击空白处也可快速创建文本框；双击已有文本元素重新进入编辑态",
-        "文本框使用 contenteditable 或 textarea 浮层编辑，按 Esc 或点击外部结束编辑",
-        "文本元素以 type='text' 存入 Yjs 文档，含 text、fontSize、strokeColor",
-        "选中文本元素可移动、缩放（缩放调整 fontSize）、删除，与形状一致",
-        "Typecheck passes",
-        "Verify in browser using dev-browser skill"
-      ],
-      "priority": 8,
-      "passes": true,
-      "notes": ""
-    },
-    {
-      "id": "US-009",
-      "title": "WebSocket 协作中继服务器",
-      "description": "As a developer, I want a stateless WebSocket relay server so that clients can exchange CRDT updates.",
-      "acceptanceCriteria": [
-        "Node.js + ws 库（或 y-websocket 服务端）实现 WebSocket 服务器",
-        "按房间 id 路由：同一房间的客户端互相广播二进制更新消息",
-        "服务器不在内存外持久化任何数据（进程重启清空可接受）",
-        "客户端连接/断开时正确清理房间成员",
-        "提供 npm run server 启动脚本，监听指定端口（默认 1234）",
-        "Typecheck passes"
-      ],
-      "priority": 9,
-      "passes": true,
-      "notes": ""
-    },
-    {
-      "id": "US-010",
-      "title": "实时多人同步",
-      "description": "As a user, I want shapes drawn by others in the same room to appear in real time so that we can collaborate.",
-      "acceptanceCriteria": [
-        "客户端通过 y-websocket 连接 ws://server/room/<roomId>，房间 id 来自 URL",
-        "一方的绘制/移动/缩放/删除在良好网络下 < 500ms 同步到其他方",
-        "并发编辑同一元素不冲突、最终一致（CRDT 保证）",
-        "断线自动重连，重连后状态自动同步",
-        "Typecheck passes",
-        "Verify in browser using dev-browser skill（开两个浏览器窗口验证）"
-      ],
-      "priority": 10,
-      "passes": true,
-      "notes": ""
-    },
-    {
-      "id": "US-011",
-      "title": "多人光标与在线状态",
-      "description": "As a user, I want to see other collaborators' cursors and names so that I am aware of their presence.",
-      "acceptanceCriteria": [
-        "使用 Yjs awareness API 管理在线状态与光标",
-        "每个客户端生成随机昵称 + 随机颜色",
-        "鼠标移动时节流广播光标位置（~30fps），其他用户看到彩色圆点 + 昵称标签",
-        "用户断开连接后其光标消失",
-        "Typecheck passes",
-        "Verify in browser using dev-browser skill"
-      ],
-      "priority": 11,
-      "passes": true,
-      "notes": ""
-    },
-    {
-      "id": "US-012",
-      "title": "房间链接分享",
-      "description": "As a user, I want a share button that copies the room link so that I can invite others to collaborate.",
-      "acceptanceCriteria": [
-        "顶部有\"分享\"按钮，点击复制当前房间 URL 到剪贴板",
-        "URL 格式 /#/room/<roomId>，roomId 为随机短串",
-        "访问根路径（无 roomId）自动生成新房间并跳转",
-        "复制后有 toast/提示反馈",
-        "Typecheck passes",
-        "Verify in browser using dev-browser skill"
-      ],
-      "priority": 12,
       "passes": true,
       "notes": ""
     }
