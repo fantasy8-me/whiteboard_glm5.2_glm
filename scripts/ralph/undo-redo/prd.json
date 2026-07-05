@@ -1,0 +1,70 @@
+{
+  "project": "Online Collaborative Whiteboard",
+  "branchName": "ralph/undo-redo",
+  "description": "撤销/重做 — 基于 Yjs UndoManager 的本地+全局撤销重做，包含键盘快捷键（Ctrl+Z/Ctrl+Shift+Z/Ctrl+Alt+Z）与工具栏按钮，覆盖所有元素操作（绘制、移动、缩放、删除、文本编辑）",
+  "userStories": [
+    {
+      "id": "US-001",
+      "title": "创建 UndoManager 并接入 Yjs 文档",
+      "description": "As a developer, I want Y.UndoManager instances tracking the elements Y.Map so that undo/redo can be invoked programmatically.",
+      "acceptanceCriteria": [
+        "新建 src/collab/undoManager.ts，创建两个 Y.UndoManager：localUndoManager（trackedOrigins 限定为本地 clientID）和 globalUndoManager（无 origin 过滤），均作用于 doc.elements",
+        "两个 manager 使用 captureTimeout=500ms 以合并拖拽产生的连续小更新为单个 undo 步骤",
+        "暴露 undo()/redo()/canUndo()/canRedo() 方法，订阅 'stack-item-added' 和 'stack-item-popped' 事件触发 engine.markDirty()",
+        "src/collab/index.ts 导出新模块",
+        "修复 WhiteboardDoc.remove() 未包裹 ydoc.transact() 的问题，确保删除操作被 UndoManager 正确捕获",
+        "Typecheck passes"
+      ],
+      "priority": 1,
+      "passes": true,
+      "notes": ""
+    },
+    {
+      "id": "US-002",
+      "title": "撤销/重做键盘快捷键",
+      "description": "As a user, I want to press Ctrl+Z to undo and Ctrl+Shift+Z (or Ctrl+Y) to redo so that I can quickly correct mistakes.",
+      "acceptanceCriteria": [
+        "Ctrl+Z（Mac 为 Cmd+Z）触发 localUndoManager.undo()",
+        "Ctrl+Shift+Z 或 Ctrl+Y（Mac 对应 Cmd+Shift+Z）触发 localUndoManager.redo()",
+        "Ctrl+Alt+Z / Ctrl+Alt+Shift+Z 触发 globalUndoManager 的 undo/redo",
+        "输入框（INPUT/TEXTAREA/contenteditable）获得焦点时忽略快捷键（与现有 Toolbar 快捷键守卫一致）",
+        "快捷键监听器在 src/App.tsx 的 keydown handler 中注册，与现有 Delete/Backspace 处理器并列",
+        "Typecheck passes"
+      ],
+      "priority": 2,
+      "passes": false,
+      "notes": ""
+    },
+    {
+      "id": "US-003",
+      "title": "工具栏撤销/重做按钮",
+      "description": "As a user, I want visible undo and redo buttons in the top toolbar so that I can discover and use undo/redo without knowing the shortcuts.",
+      "acceptanceCriteria": [
+        "在工具栏中添加撤销按钮（↩ 图标，tooltip 显示快捷键）和重做按钮（↪ 图标，tooltip 显示快捷键）",
+        "本地撤销/重做栈为空时按钮视觉禁用（灰色、pointer-events:none）",
+        "点击启用按钮触发 localUndoManager.undo()/redo()",
+        "按钮状态随每次 undo/redo 或新变更反应式更新",
+        "Typecheck passes",
+        "Verify in browser using dev-browser skill"
+      ],
+      "priority": 3,
+      "passes": false,
+      "notes": ""
+    },
+    {
+      "id": "US-004",
+      "title": "文本编辑的撤销/重做集成",
+      "description": "As a user, I want changes made during text editing to be undoable so that I can revert text edits like any other canvas operation.",
+      "acceptanceCriteria": [
+        "提交文本编辑（blur/Enter/Esc 关闭 textarea）产生的 doc.update() 已通过 ydoc.transact() 包裹，被 UndoManager 捕获为一个 undo 步骤（验证现有代码 — doc.update() 内部已使用 transact）",
+        "撤销文本提交可恢复元素的上一个 text 和 fontSize",
+        "端到端验证：创建文本 → 编辑 → 撤销 → 文本恢复到编辑前内容",
+        "Typecheck passes",
+        "Verify in browser using dev-browser skill"
+      ],
+      "priority": 4,
+      "passes": false,
+      "notes": ""
+    }
+  ]
+}

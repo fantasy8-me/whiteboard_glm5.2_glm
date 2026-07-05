@@ -1,0 +1,52 @@
+## Codebase Patterns
+- Stack: Vite 6 + React 18 + TypeScript (strict). dev: `npm run dev`; typecheck: `npm run typecheck` (== `tsc --noEmit -p tsconfig.app.json`); lint: `npm run lint`; authoritative build: `npm run build` (tsc -b). NOTE: bare `tsc --noEmit` is a no-op here.
+- Branch workflow: work on `ralph/undo-redo` (created from `main`). One story per iteration, one commit per story: `feat: [Story ID] - [Story Title]`.
+- Directory layout (required by PRD): `src/components` (React UI), `src/canvas` (rendering engine / viewport), `src/collab` (Yjs + websocket + indexeddb), `src/store` (app state). Each dir has an `index.ts` barrel — keep them updated as modules are added.
+- Full-screen canvas: `index.css` zeroes margins on html/body/#root and sets 100vw/100vh with `overflow:hidden`. App renders a single full-viewport `<canvas>`.
+- devicePixelRatio handling: size the canvas backing store to `innerWidth*dpr`/`innerHeight*dpr`, set CSS size to innerWidth/innerHeight, and `ctx.setTransform(dpr,0,0,dpr,0,0)` so all drawing uses CSS pixels.
+- Narrowing WhiteboardElement: prefer `'x1' in el` to detect line/arrow; the `type` field is a multi-literal union so `===` guards are unreliable.
+- `Partial<WhiteboardElement>` distributes to a union of `Partial<each member>`; you cannot assign a member-unique field (e.g. `fontSize`) onto it. Build such patches as `Record<string, number>` then `as Partial<WhiteboardElement>`.
+- macOS note: `timeout` is NOT available (use `gtimeout` or background+sleep+kill). Keep this in mind when smoke-testing the dev server.
+- Transform model: `screen = world*zoom + offset`. Render applies `ctx.translate(offset).scale(zoom)` AFTER the DPR scale, so world renderers draw in world units. Hit-testing must go screen->world via `screenToWorld`.
+- CanvasEngine exposes `setWorldRenderer(fn)` — US-003+ register element/selection/cursor drawing here; the engine handles viewport+grid+dpr. Don't add a second render loop.
+- `engine.markDirty()` triggers a redraw next frame; call it after any viewport or data change. The loop skips work entirely when not dirty.
+- Pan triggers on space-hold / middle-mouse only. Left-drag goes to the registered PointerInteraction via the InteractionController.
+- WhiteboardDoc is the mutation boundary: ALL element add/update/remove must go through `doc.add/update/remove` (which wrap Y.Map ops in a transact) so persistence + collab stay in sync. Never poke `doc.elements` directly from UI code.
+- `doc.subscribe(cb)` uses `elements.observeDeep` — one callback fires for any nested field change. Wire cb to `engine.markDirty()`.
+- Renderer reads via `doc.snapshot()` each frame (iterates Y.Map). Fine for MVP element counts; revisit if perf matters.
+- DO NOT use `Extract<WhiteboardElement,{type:'line'}>` to type helper params — LineElement.type is `'line'|'arrow'` (a union), so Extract by a single literal yields `never`. Import the concrete element types directly.
+- Map.values() returns a MapIterator with NO array methods (no .filter/.map). Always `Array.from(map.values())` first.
+- Captured `let` vars aren't narrowed inside nested arrow closures (TS widens them back). Alias to a `const` after the null guard.
+- Selection + tool stores are external stores; App subscribes them to `engine.markDirty()` so any selection/tool change redraws. New interactive state stores should follow the same pattern.
+- Hit-test tolerance = `6 / zoom` (screen px -> world) so hit areas stay visually constant.
+- Move/resize capture original geometry at pointer-down (`originals` Map) and recompute from `start`+delta on each move — NOT incremental — so floating drift doesn't accumulate. Apply via `doc.update(id, patch)` which writes through Yjs (syncs to collab/persistence).
+- Handle hit-test & body hit-test order in beginSelect: handle (only if single-selected) -> body -> empty. Clicking an unselected element selects it single AND begins a move in one gesture.
+- Resize clamps width/height to >=1 (no flip) for MVP simplicity.
+- TextEditor subscribes to `engine.subscribeViewport` to reposition on pan/zoom during editing.
+- Overlays (TextEditor) need engine+doc which are created async in the effect. Pattern: keep `engineRef`/`docRef` (useRef) + a `setReady` state; pass refs to overlay components; listeners read `ref.current` at event time so they can attach once.
+- Delete/Backspace handler ignores events whose target is INPUT/TEXTAREA/contenteditable.
+- y-websocket message-type constants: `messageSync=0, messageAwareness=1, messageSynced=2, messageQueryAwareness=3`.
+- The server holds an in-memory Y.Doc per room. "Stateless" in the PRD means no disk persistence; in-memory is fine.
+- `y-protocols/awareness` exports the `Awareness` class, NOT `createAwareness`. Use `new Awareness(doc)`.
+- Sync attaches AFTER indexeddb `whenSynced` so local state loads first (instant render), then the relay reconciles with remote peers.
+- WebsocketProvider(url, roomname, doc) opens `url + '/' + roomname`, so pass roomname=`room/<id>`.
+- UndoManager scope: `Y.UndoManager` must be created on the same `Y.AbstractType` that is mutated — in this case `doc.elements` (the Y.Map). The UndoManager automatically captures all operations within `ydoc.transact()` on that scope.
+- UndoManager `trackedOrigins`: set to `new Set([doc.ydoc.clientID])` for local-only undo tracking; omit for global.
+- UndoManager `captureTimeout`: mutations to the same element within this window (ms) are coalesced into one undo step. Critical for drag operations where each pointer-move fires `doc.update()`.
+- Text editing writes through `doc.update()` which already uses `transact` — so text commits are automatically captured by UndoManager without changes.
+
+## 2026-07-05 - US-001
+- What was implemented: Dual-scope UndoManager pairs (local + global Y.UndoManager) that track all element mutations on the Y.Map, captureTimeout=500ms for drag coalescing, subscribe method for UI reactivity, fixed WhiteboardDoc.remove() to wrap in transact() so deletions are captured.
+- Files changed:
+  - src/collab/undoManager.ts (new: UndoManagerPair with localUm + globalUm, undo/redo/canUndo/canRedo methods per scope, subscribe for stack events, destroy cleanup)
+  - src/collab/yjsDoc.ts (fix: remove() now wraps `this.ydoc.transact(() => { this.elements.delete(id) })` instead of bare delete)
+  - src/collab/index.ts (barrel: export UndoManagerPair)
+  - scripts/ralph/undo-redo/prd.json (US-001 passes:true)
+- **Learnings for future iterations:**
+  - Y.UndoManager constructor signature: `new Y.UndoManager(typeScope, { captureTimeout?, trackedOrigins?, deleteFilter?, ignoreRemoteMapChanges?, doc? })`. The scope is `doc.elements` (the Y.Map), and trackedOrigins is how you filter local-only vs all-origins.
+  - Y.UndoManager fires 'stack-item-added', 'stack-item-popped', 'stack-cleared', 'stack-item-updated' events. Subscribe to these for UI updates (button enable/disable, canvas redraw).
+  - `canUndo()` / `canRedo()` check `localUm.undoStack.length > 0` / `localUm.redoStack.length > 0` — straightforward length check on the stack arrays.
+  - The `remove()` fix is critical: without `transact()`, deletions won't be captured by UndoManager. Same goes for any future direct Y.Map/Y.Array mutations — always wrap in ydoc.transact().
+  - UndoManagerPair should be created BEFORE seedTestElement so even the seed can be undone. In App.tsx (US-002), create it right after `new WhiteboardDoc()`.
+  - The subscribe pattern is identical to other stores: `undoPair.subscribe(() => engine!.markDirty())` — follows the same external-store subscription pattern as selectionStore/toolStore/colorStore.
+---
