@@ -24,3 +24,15 @@ Started: Sun Jul  5 19:54:35 CST 2026
   - Setup is deferred until after `await persistence.whenSynced` so the IndexedDB state load is not recorded as the first undo stack item — keep future undo wiring inside that same async block.
   - `subscribeUndoRedo` is provided for US-003 toolbar button reactivity — buttons should re-render on stack changes, not just on a timer.
 ---
+
+## 2026-07-05 - US-002
+- Implemented undo/redo keyboard shortcuts wired to the UndoManager layer from US-001.
+- Files changed:
+  - `src/App.tsx`: added a `keydown` handler (`onUndoRedo`) registered on `window` alongside the existing `onEscape`/`onDelete` handlers (same input-guard pattern). Shortcuts: Ctrl/Cmd+Z → `undo()`; Ctrl/Cmd+Shift+Z or Ctrl/Cmd+Y → `redo()`; Ctrl/Cmd+Alt+Z → `globalUndo()`; Ctrl/Cmd+Alt+Shift+Z → `globalRedo()`. Removed in cleanup. Updated import to pull `undo/redo/globalUndo/globalRedo` from `./collab/undoManager`.
+- Quality checks: `npm run typecheck` ✓, `npm run lint` ✓.
+- **Learnings for future iterations:**
+  - All canvas keydown handlers in `App.tsx` use the same INPUT/TEXTAREA/contenteditable guard; the Toolbar tool-switch handler (`src/components/Toolbar.tsx`) uses the same guard. Keep new keyboard shortcuts consistent with it.
+  - Treat both `e.ctrlKey` and `e.metaKey` as the "modifier" so shortcuts work on Mac (Cmd) and Windows/Linux (Ctrl). `e.key.toLowerCase()` normalizes the shift-state of letter keys.
+  - The undo/redo functions (`undo`, `redo`, `globalUndo`, `globalRedo`) are module-level in `undoManager.ts` and safe to call even before `setupUndoManagers` runs (they no-op when the managers are null).
+  - US-003 toolbar buttons should reuse `subscribeUndoRedo()` for reactivity and call the same `undo()/redo()` functions — no new wiring needed in App.
+---

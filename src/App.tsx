@@ -20,7 +20,13 @@ import {
   setPresence,
 } from './collab/presence'
 import { attachSync } from './collab/sync'
-import { setupUndoManagers } from './collab/undoManager'
+import {
+  globalRedo,
+  globalUndo,
+  redo,
+  setupUndoManagers,
+  undo,
+} from './collab/undoManager'
 import type { WebsocketProvider } from 'y-websocket'
 import { TextEditor } from './components/TextEditor'
 import { Toolbar } from './components/Toolbar'
@@ -198,11 +204,48 @@ function App() {
     }
     window.addEventListener('keydown', onDelete)
 
+    // Undo/redo shortcuts.
+    //  - Ctrl/Cmd+Z            → local undo
+    //  - Ctrl/Cmd+Shift+Z or Ctrl/Cmd+Y → local redo
+    //  - Ctrl/Cmd+Alt+Z        → global undo (local + remote history)
+    //  - Ctrl/Cmd+Alt+Shift+Z  → global redo
+    const onUndoRedo = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null
+      if (
+        target &&
+        (target.isContentEditable ||
+          target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA')
+      ) {
+        return
+      }
+      const mod = e.ctrlKey || e.metaKey
+      if (!mod) return
+      const key = e.key.toLowerCase()
+      if (e.altKey) {
+        if (key !== 'z') return
+        e.preventDefault()
+        if (e.shiftKey) globalRedo()
+        else globalUndo()
+        return
+      }
+      if (key === 'z') {
+        e.preventDefault()
+        if (e.shiftKey) redo()
+        else undo()
+      } else if (key === 'y') {
+        e.preventDefault()
+        redo()
+      }
+    }
+    window.addEventListener('keydown', onUndoRedo)
+
     return () => {
       destroyed = true
       canvas.removeEventListener('dblclick', onDblClick)
       window.removeEventListener('keydown', onEscape)
       window.removeEventListener('keydown', onDelete)
+      window.removeEventListener('keydown', onUndoRedo)
       unsub?.()
       unsubSel?.()
       unsubTool?.()
