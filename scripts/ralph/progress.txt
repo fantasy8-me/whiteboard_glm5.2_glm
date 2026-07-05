@@ -8,6 +8,7 @@ Started: Sun Jul  5 19:54:35 CST 2026
 - Local mutations in WhiteboardDoc are transacted with `this.ydoc.clientID` as the transaction origin. This is what lets `localUndoManager` (trackedOrigins=[clientID]) capture only this user's edits; remote updates arrive via providers with their own origins.
 - UndoManager stack changes must dirty the canvas via `engine.markDirty()` (the rAF loop skips redraws when not dirty). The undo layer is wired in App's async setup AFTER `persistence.whenSynced` resolves, so the initial IndexedDB load is not recorded as an undo step.
 - Canvas redraw / reactivity is pull-based: stores expose `subscribe(cb)` and call `engine.markDirty()`; React UI uses small `useSyncExternalStore`-style hooks (`useTool`, etc.). Toolbar keydown handlers guard against firing while focused in INPUT/TEXTAREA/contenteditable.
+- Undo/redo UI reactivity: `subscribeUndoRedo` + `canUndo()`/`canRedo()` plug straight into `useSyncExternalStore` (booleans are stable snapshots) — no extra store wrapper needed. Toolbar undo/redo buttons reuse this; disabled = gray (#c0c0c0) + `pointerEvents:'none'` + `disabled` attr.
 
 ## 2026-07-05 - US-001
 - Implemented the Yjs UndoManager layer for the undo/redo feature.
@@ -35,4 +36,18 @@ Started: Sun Jul  5 19:54:35 CST 2026
   - Treat both `e.ctrlKey` and `e.metaKey` as the "modifier" so shortcuts work on Mac (Cmd) and Windows/Linux (Ctrl). `e.key.toLowerCase()` normalizes the shift-state of letter keys.
   - The undo/redo functions (`undo`, `redo`, `globalUndo`, `globalRedo`) are module-level in `undoManager.ts` and safe to call even before `setupUndoManagers` runs (they no-op when the managers are null).
   - US-003 toolbar buttons should reuse `subscribeUndoRedo()` for reactivity and call the same `undo()/redo()` functions — no new wiring needed in App.
+---
+
+## 2026-07-05 - US-003
+- Implemented undo/redo toolbar buttons with reactive enabled/disabled state.
+- Files changed:
+  - `src/components/Toolbar.tsx`: added a `useUndoRedoState()` hook built on `useSyncExternalStore(subscribeUndoRedo, canUndo/canRedo)`; rendered two new buttons (↩ undo, ↪ redo) after a vertical divider following the tool buttons. Tooltips show shortcuts ("撤销 (Ctrl+Z)", "重做 (Ctrl+Shift+Z)"). Disabled state: gray color (#c0c0c0) + `pointerEvents:'none'` + `disabled` attr; enabled state: dark text (#1e1e1e) + pointer cursor. Buttons call the module-level `undo()`/`redo()` from `undoManager.ts`.
+- Quality checks: `npm run typecheck` ✓, `npm run lint` ✓.
+- Browser verification (Playwright, dev server on :5174): confirmed 12 toolbar buttons present with correct labels/tooltips; both undo/redo start disabled (gray) on fresh load; after drawing a rectangle the undo button enables (dark text) while redo stays disabled; after clicking undo the rectangle is removed, undo disables and redo enables (reactive stack update). No console errors.
+- **Learnings for future iterations:**
+  - `subscribeUndoRedo` + `canUndo`/`canRedo` are designed exactly for `useSyncExternalStore` — `canUndo()`/`canRedo()` return booleans (stable across renders when stack unchanged), so they work directly as getSnapshot without extra memoization. Two separate `useSyncExternalStore` calls (one for undo, one for redo) are fine since they share the same subscription signal.
+  - The UndoManager emits stack events on a slight microtask delay; the canvas `markDirty()` + `emitChange()` from `undoManager.ts` both fire, so the toolbar re-renders AND the canvas redraws in lockstep — no extra wiring needed in App.tsx for button reactivity.
+  - To find the top toolbar in DOM queries/tests: it's the only `position:fixed` div with ≥10 `<button>` children. Filter `document.querySelectorAll('div')` by `getComputedStyle(d).position === 'fixed'` then by button count.
+  - Playwright is installed globally via `@playwright/test` but the importable `playwright` module lives in the npx cache at `/Users/me/.npm/_npx/e41f203b7505f1fb/node_modules/`. To run an ESM script that imports `playwright`, place the script INSIDE that node_modules dir (ESM resolution walks up from the file). Browser binaries are in `~/Library/Caches/ms-playwright/`.
+  - The dev server may land on :5174 if :5173 is occupied by a stale process from a prior run — always read the actual port from the vite log / `curl` both.
 ---

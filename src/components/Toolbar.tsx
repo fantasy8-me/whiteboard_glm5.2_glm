@@ -1,4 +1,11 @@
-import { useEffect } from 'react'
+import { useEffect, useSyncExternalStore } from 'react'
+import {
+  canRedo,
+  canUndo,
+  redo,
+  subscribeUndoRedo,
+  undo,
+} from '../collab/undoManager'
 import { toolStore, useTool, type Tool } from '../store/tool'
 
 interface ToolDef {
@@ -21,8 +28,16 @@ const TOOLS: ToolDef[] = [
   { tool: 'eraser', label: '橡皮擦', icon: '⌫', shortcut: 'e' },
 ]
 
+/** Reactive local undo/redo availability, driven by UndoManager stack events. */
+function useUndoRedoState(): { u: boolean; r: boolean } {
+  const u = useSyncExternalStore(subscribeUndoRedo, canUndo)
+  const r = useSyncExternalStore(subscribeUndoRedo, canRedo)
+  return { u, r }
+}
+
 export function Toolbar() {
   const current = useTool()
+  const { u: canU, r: canR } = useUndoRedoState()
 
   // Keyboard shortcuts for tool switching.
   useEffect(() => {
@@ -80,6 +95,51 @@ export function Toolbar() {
           {t.icon}
         </button>
       ))}
+      <div
+        aria-hidden
+        style={{
+          width: 1,
+          alignSelf: 'stretch',
+          margin: '4px 2px',
+          background: '#e0e0e0',
+        }}
+      />
+      <button
+        title="撤销 (Ctrl+Z)"
+        onClick={undo}
+        disabled={!canU}
+        style={{
+          width: 38,
+          height: 38,
+          fontSize: 18,
+          border: '1px solid transparent',
+          borderRadius: 8,
+          background: 'transparent',
+          cursor: canU ? 'pointer' : 'default',
+          color: canU ? '#1e1e1e' : '#c0c0c0',
+          pointerEvents: canU ? 'auto' : 'none',
+        }}
+      >
+        ↩
+      </button>
+      <button
+        title="重做 (Ctrl+Shift+Z)"
+        onClick={redo}
+        disabled={!canR}
+        style={{
+          width: 38,
+          height: 38,
+          fontSize: 18,
+          border: '1px solid transparent',
+          borderRadius: 8,
+          background: 'transparent',
+          cursor: canR ? 'pointer' : 'default',
+          color: canR ? '#1e1e1e' : '#c0c0c0',
+          pointerEvents: canR ? 'auto' : 'none',
+        }}
+      >
+        ↪
+      </button>
     </div>
   )
 }
