@@ -1,0 +1,113 @@
+{
+  "project": "Online Collaborative Whiteboard",
+  "branchName": "ralph/freehand-drawing",
+  "description": "自由绘制工具包（画笔/荧光笔/橡皮擦）—— 拖拽绘制自由曲线、存储为 points 数组、RDP 简化渲染、荧光笔半透明粗笔触、橡皮擦删除笔触及其他元素、选中/移动/缩放支持",
+  "userStories": [
+    {
+      "id": "US-001",
+      "title": "新增 freehand 元素类型到数据模型",
+      "description": "As a developer, I need a freehand element type so that freehand strokes can be stored in and read from the Yjs document.",
+      "acceptanceCriteria": [
+        "在 ElementType union 中添加 'freehand'",
+        "定义 FreehandElement 接口：id/type:'freehand'/strokeColor/strokeWidth/opacity/points:number[]（扁平交替坐标数组 [x,y,x,y,...]）",
+        "在 ElementField 添加 'points' 和 'opacity'",
+        "将 FreehandElement 加入 WhiteboardElement union",
+        "更新 ymapToElement() 和 writeElementToYMap() 处理 freehand 类型（无 x/y/w/h 几何字段，仅 points + opacity）",
+        "FreehandElement 不作为 ShapeElement 子类型，bounds 在渲染时从 points 动态计算",
+        "Typecheck passes"
+      ],
+      "priority": 1,
+      "passes": false,
+      "notes": ""
+    },
+    {
+      "id": "US-002",
+      "title": "画笔工具 — 自由绘制笔触",
+      "description": "As a user, I want to select a pen tool and drag on the canvas to draw freehand strokes.",
+      "acceptanceCriteria": [
+        "在 Tool union 中添加 'freehand' 工具",
+        "在 Toolbar 添加画笔按钮：图标 ✏，label '画笔'，快捷键 p",
+        "InteractionController 新增 freehand 模式：onDown 初始化 points 数组（[world.x, world.y]），onMove 追加坐标到 points 并设置 preview 为临时 FreehandElement（实时预览），onUp 将完整 points 数组通过 doc.add() 提交",
+        "笔触使用 colorStore.getStroke() 颜色，strokeWidth=2，opacity=1",
+        "画笔工具绘制完成后保持选中（不自动切回选择工具），支持 Esc 键切回选择工具",
+        "preview 笔触通过 InteractionController.preview 暴露，由 worldRenderer 绘制（复用现有预览机制）",
+        "Typecheck passes",
+        "Verify in browser using dev-browser skill"
+      ],
+      "priority": 2,
+      "passes": false,
+      "notes": ""
+    },
+    {
+      "id": "US-003",
+      "title": "渲染自由笔触并简化平滑",
+      "description": "As a user, I want freehand strokes to look smooth rather than jagged, without bloating the stored data.",
+      "acceptanceCriteria": [
+        "在新增文件 src/canvas/simplify.ts 中实现 RDP 简化算法 simplifyPoints(points: number[], epsilon: number): number[]",
+        "drawElement() 添加 'freehand' 分支：读取原始 points，用 epsilon=1.5/zoom 的 RDP 简化，绘制平滑折线（ctx.lineJoin='round'，ctx.lineCap='round'），应用 ctx.globalAlpha=el.opacity",
+        "笔触宽度以世界单位渲染（el.strokeWidth，不除以 zoom），与画布缩放同步",
+        "荧光笔（opacity<1）在 worldRenderer 中先于其他元素绘制，不透明笔触后于其他元素绘制",
+        "简化仅在渲染时执行，Yjs 中存储完整原始点数据以保证 CRDT 完整性",
+        "Typecheck passes",
+        "Verify in browser using dev-browser skill"
+      ],
+      "priority": 3,
+      "passes": false,
+      "notes": ""
+    },
+    {
+      "id": "US-004",
+      "title": "荧光笔工具",
+      "description": "As a user, I want a highlighter tool that draws thick, semi-transparent strokes over existing content so that I can annotate like a physical highlighter.",
+      "acceptanceCriteria": [
+        "在 Tool union 中添加 'highlighter' 工具",
+        "在 Toolbar 添加荧光笔按钮：icon 🖍，label '荧光笔'，shortcut h",
+        "荧光笔使用与画笔相同的 freehand 绘制交互，但创建的 FreehandElement 使用 strokeWidth=20、opacity=0.3（通过常量配置），strokeColor 来自 colorStore",
+        "荧光笔笔触通过 US-003 的渲染排序机制绘制在其他元素之下",
+        "荧光笔工具与画笔一样保持持续绘制模式（不自动切换），Esc 切回选择",
+        "Typecheck passes",
+        "Verify in browser using dev-browser skill"
+      ],
+      "priority": 4,
+      "passes": false,
+      "notes": ""
+    },
+    {
+      "id": "US-005",
+      "title": "橡皮擦工具",
+      "description": "As a user, I want to drag an eraser across the canvas to delete freehand strokes or any elements under the cursor.",
+      "acceptanceCriteria": [
+        "在 Tool union 中添加 'eraser' 工具",
+        "在 Toolbar 添加橡皮擦按钮：icon ⌫，label '橡皮擦'，shortcut e",
+        "InteractionController 新增 erase 模式：onMove 以橡皮擦圆（半径 12/zoom 世界单位）检测相交元素",
+        "FreehandElement 擦除：若橡皮擦圆与笔触 bounds 相交且任意线段距离 < eraserRadius+tolerance，删除整个笔触元素",
+        "非 freehand 元素擦除：若橡皮擦圆心命中元素（hitTestPoint），删除该元素",
+        "橡皮擦光标渲染为可见圆形（半径 ~12 屏幕像素），跟随指针",
+        "橡皮擦工具保持持续擦除模式（不自动切换），Esc 切回选择",
+        "Typecheck passes",
+        "Verify in browser using dev-browser skill"
+      ],
+      "priority": 5,
+      "passes": false,
+      "notes": ""
+    },
+    {
+      "id": "US-006",
+      "title": "画笔元素的选中、移动、缩放与删除",
+      "description": "As a user, I want to select, move, resize, and delete freehand strokes just like other elements.",
+      "acceptanceCriteria": [
+        "hitTestPoint() 处理 'freehand' 类型：检查测试点距折线各线段的距离是否 < tolerance + strokeWidth/2",
+        "elementBounds() 从 points 数组计算 freehand 元素的包围盒（min/max x,y）",
+        "选中支持：点击选中、框选多选、点击空白处取消选中 — 复用现有选择/取消逻辑",
+        "移动支持：拖拽笔触 body 时通过 doc.update() 对所有 points 值加上 dx/dy 偏移",
+        "缩放支持：8 个调整手柄，缩放时将所有 points 坐标按 newWidth/oldWidth 和 newHeight/oldHeight 比例变换，同时按比例缩放 strokeWidth",
+        "删除支持：按 Delete/Backspace 键删除选中笔触 — 复用现有删除逻辑",
+        "Typecheck passes",
+        "Verify in browser using dev-browser skill"
+      ],
+      "priority": 6,
+      "passes": false,
+      "notes": ""
+    }
+  ]
+}

@@ -1,0 +1,196 @@
+## Codebase Patterns
+- Stack: Vite 6 + React 18 + TypeScript (strict). dev: `npm run dev`; typecheck: `npm run typecheck` (== `tsc --noEmit -p tsconfig.app.json`); lint: `npm run lint`; authoritative build: `npm run build` (tsc -b). NOTE: bare `tsc --noEmit` is a no-op here.
+- Branch workflow: work on `ralph/online-whiteboard-mvp` (created from `main`). One story per iteration, one commit per story: `feat: [Story ID] - [Story Title]`.
+- Directory layout (required by PRD): `src/components` (React UI), `src/canvas` (rendering engine / viewport), `src/collab` (Yjs + websocket + indexeddb), `src/store` (app state). Each dir has an `index.ts` barrel — keep them updated as modules are added.
+- Full-screen canvas: `index.css` zeroes margins on html/body/#root and sets 100vw/100vh with `overflow:hidden`. App renders a single full-viewport `<canvas>`.
+- devicePixelRatio handling: size the canvas backing store to `innerWidth*dpr`/`innerHeight*dpr`, set CSS size to innerWidth/innerHeight, and `ctx.setTransform(dpr,0,0,dpr,0,0)` so all drawing uses CSS pixels.
+- Narrowing WhiteboardElement: prefer `'x1' in el` to detect line/arrow; the `type` field is a multi-literal union so `===` guards are unreliable.
+- `Partial<WhiteboardElement>` distributes to a union of `Partial<each member>`; you cannot assign a member-unique field (e.g. `fontSize`) onto it. Build such patches as `Record<string, number>` then `as Partial<WhiteboardElement>`.
+- macOS note: `timeout` is NOT available (use `gtimeout` or background+sleep+kill). Keep this in mind when smoke-testing the dev server.
+
+## 2026-06-27 - US-001
+- What was implemented: Project scaffolding — Vite + React + TypeScript with ESLint, fullscreen blank canvas app, required directory structure.
+- Files changed:
+  - package.json (scripts: dev/build/preview/typecheck/lint/server, React+TS+ESLint deps)
+  - vite.config.ts, tsconfig.json, tsconfig.app.json, tsconfig.node.json
+  - eslint.config.js (flat config), .gitignore, index.html
+  - src/main.tsx, src/App.tsx (fullscreen DPR-aware canvas), src/index.css, src/vite-env.d.ts
+  - src/components/index.ts, src/canvas/index.ts, src/collab/index.ts, src/store/index.ts (barrels)
+  - scripts/ralph/prd.json (US-001 passes:true), scripts/ralph/progress.txt (created)
+- **Learnings for future iterations:**
+  - `npm run typecheck` and `npm run lint` are the gatekeepers — both must be clean before committing.
+  - App.tsx already contains a DPR-aware fullscreen canvas setup; US-002 should replace the inline resize/fill logic with the real viewport/render engine rather than starting fresh.
+  - The four `src/*` barrels currently `export {}`; as real modules land, re-export them from the barrels so imports stay clean.
+  - `npm run server` script is wired (points to `server/relay.mjs`) but the file doesn't exist yet — it lands in US-009.
+---
+
+## 2026-06-27 - US-002
+- What was implemented: Infinite canvas rendering engine — viewport (pan/zoom), world<->screen transforms, DPR handling, rAF render loop with dirty flag, adaptive dot grid.
+- Files changed:
+  - src/canvas/viewport.ts (Viewport type, screenToWorld/worldToScreen, zoomAt with cursor anchor, clamp 0.1-10x)
+  - src/canvas/engine.ts (CanvasEngine: DPR sizing, rAF dirty loop, wheel-cursor zoom, pan via space/middle/left-drag, grid)
+  - src/canvas/index.ts (barrel re-exports)
+  - src/App.tsx (mounts CanvasEngine)
+- **Learnings for future iterations:**
+  - Transform model: `screen = world*zoom + offset`. Render applies `ctx.translate(offset).scale(zoom)` AFTER the DPR scale, so world renderers draw in world units. Hit-testing must go screen->world via `screenToWorld`.
+  - CanvasEngine exposes `setWorldRenderer(fn)` — US-003+ register element/selection/cursor drawing here; the engine handles viewport+grid+dpr. Don't add a second render loop.
+  - `engine.markDirty()` triggers a redraw next frame; call it after any viewport or data change. The loop skips work entirely when not dirty.
+  - Pan currently triggers on left-drag too. When drawing (US-005) and box-select (US-006) land, gate left-drag on the active tool / hit-test so it doesn't conflict with panning. Space-hold and middle-mouse pan should stay always-on.
+  - No `dev-browser` skill available in this session — interactive pan/zoom needs manual browser verification. Smoke-tested via dev server HTTP 200 + build success instead.
+---
+
+## 2026-06-27 - US-003
+- What was implemented: Yjs document model as single source of truth — Y.Map<string,Y.Map> of elements, typed element definitions, deep subscription -> redraw, CRUD via Yjs, seeded test rectangle, world-space element renderer.
+- Files changed:
+  - src/collab/elements.ts (WhiteboardElement union: ShapeElement x/y/w/h, LineElement x1/y1/x2/y2, TextElement +text/fontSize; style defaults)
+  - src/collab/yjsDoc.ts (WhiteboardDoc: observeDeep subscribe, snapshot, add/update/remove, seedTestElement)
+  - src/canvas/elementRenderer.ts (drawElement for all 6 types incl. arrowhead)
+  - src/collab/index.ts, src/App.tsx (wire doc->engine world renderer)
+- **Learnings for future iterations:**
+  - DO NOT use `Extract<WhiteboardElement,{type:'line'}>` to type helper params — LineElement.type is `'line'|'arrow'` (a union), so Extract by a single literal yields `never`. Import the concrete element types (ShapeElement/LineElement/TextElement) directly instead.
+  - WhiteboardDoc is the mutation boundary: ALL element add/update/remove must go through `doc.add/update/remove` (which wrap Y.Map ops in a transact) so persistence + collab stay in sync. Never poke `doc.elements` directly from UI code.
+  - `doc.subscribe(cb)` uses `elements.observeDeep` — one callback fires for any nested field change. Wire cb to `engine.markDirty()`.
+  - Renderer reads via `doc.snapshot()` each frame (iterates Y.Map). Fine for MVP element counts; revisit if perf matters.
+  - The world renderer registered in App currently just iterates the snapshot and calls drawElement. Selection highlights (US-006), cursors (US-011), and edit overlays will also draw inside this renderer — keep it composable.
+---
+
+## 2026-06-27 - US-004
+- What was implemented: y-indexeddb persistence per room id; restore on refresh; room id from URL hash (default 'local'); room isolation via per-room DB name.
+- Files changed:
+  - src/collab/room.ts (getRoomId parses /#/room/<id>, default 'local')
+  - src/collab/persistence.ts (attachPersistence: IndexeddbPersistence `whiteboard-<roomId>`, whenSynced promise)
+  - src/collab/index.ts (exports), src/App.tsx (async init: create doc -> await indexeddb sync -> seed-if-empty -> start engine)
+- **Learnings for future iterations:**
+  - App init is now async (await indexeddb sync before seeding). A `destroyed` flag guards the effect cleanup so we don't start the engine after unmount. Keep this pattern when adding more async providers (y-websocket in US-010).
+  - Seeding the test element is gated on `snapshot().size === 0` AFTER indexeddb sync, so a restored room shows saved content, not a duplicate seed. Future stories should not add seed elements unconditionally.
+  - IndexedDB DB name = `whiteboard-<roomId>` — this is what isolates rooms locally. The websocket room (US-009/010) should use the same roomId.
+  - Order matters: create doc -> attach persistence -> await whenSynced -> (seed) -> start engine -> subscribe. y-websocket (US-010) attaches after persistence; both share the same Y.Doc.
+---
+
+## 2026-06-27 - US-005
+- What was implemented: Toolbar (select/rect/ellipse/diamond/line/arrow) with keyboard shortcuts; drag-to-draw shapes & lines into Yjs; live preview; arrow head; default style (black/transparent/2px); auto-switch back to select after draw.
+- Files changed:
+  - src/store/tool.ts (Tool type + external ToolStore + useTool hook via useSyncExternalStore)
+  - src/store/interaction.ts (DrawController: PointerInteraction, preview element, commit on up, auto-select)
+  - src/canvas/engine.ts (rewrote input: pan = space/middle only; left-drag delegates to PointerInteraction in world coords)
+  - src/components/Toolbar.tsx, src/store/index.ts, src/collab/elements.ts (genId), src/App.tsx (wire controller + preview render + Toolbar)
+  - package.json (FIX: typecheck script was a no-op because root tsconfig has files:[] + references; changed to `tsc --noEmit -p tsconfig.app.json`)
+- **Learnings for future iterations:**
+  - **CRITICAL**: `tsc --noEmit` with no `-p` reads tsconfig.json which has `files:[]` + references and checks NOTHING. Always use `tsc --noEmit -p tsconfig.app.json` (now the typecheck script). `npm run build` (tsc -b) is the authoritative check — if build fails, typecheck was lying. Updated the Codebase Patterns section accordingly.
+  - Pan is now space-hold / middle-mouse ONLY (left-drag pan removed). Left-drag goes to the registered PointerInteraction. US-006 box-select will plug into the same interaction slot when tool==='select'.
+  - The interaction is a single slot: `engine.setInteraction(handler)`. DrawController handles shape tools; when tool==='select' it no-ops (US-006 will branch to selection). Keep ONE controller that branches on tool rather than swapping controllers.
+  - In-progress elements live as `DrawController.preview` (NOT in Yjs) and are drawn by the world renderer alongside the doc snapshot. Commit happens on pointerup via `doc.add(el)`.
+  - Narrowing the WhiteboardElement union: use `'x1' in el` to detect line/arrow (their type field is a multi-literal union; `===` guards are flaky). Added to patterns.
+---
+
+## 2026-06-27 - US-006
+- What was implemented: Click-to-select (blue dashed border), click empty to deselect, marquee box-select (multi), Delete/Backspace removes selected from Yjs, world-space hit testing for all element types.
+- Files changed:
+  - src/store/selection.ts (SelectionStore external store + useSelection hook)
+  - src/canvas/hitTest.ts (hitTestPoint per type w/ tolerance, hitTestTopmost, elementBounds, intersectsRect)
+  - src/store/interaction.ts (renamed DrawController->InteractionController: branches on tool; select mode does click-select + marquee; draw mode unchanged)
+  - src/canvas/elementRenderer.ts (drawSelectionBox, drawMarquee; screen-constant sizes via /zoom)
+  - src/App.tsx (selection+marquee rendering, selection/tool subscriptions -> markDirty, Delete/Backspace handler)
+  - src/store/index.ts (exports)
+- **Learnings for future iterations:**
+  - Map.values() returns a MapIterator with NO array methods (no .filter/.map). Always `Array.from(map.values())` first. Added to gotchas.
+  - Captured `let` vars aren't narrowed inside nested arrow closures (TS widens them back). When a key/click handler needs the async-created `doc`/`engine`, alias to a `const` after the null guard: `const d = doc; if (!d) return; d.remove(...)`.
+  - Selection + tool stores are external stores; App subscribes them to `engine.markDirty()` so any selection/tool change redraws. New interactive state stores should follow the same pattern.
+  - Hit-test tolerance = `6 / zoom` (screen px -> world) so hit areas stay visually constant. elementBounds() gives the bbox used for both selection box and box-select intersection.
+  - US-007 (move/resize) will plug into InteractionController select mode: on down-if-hit, capture the hit element(s) and start a move gesture instead of just selecting. The `start` point and `dragged` flag are already in place.
+---
+
+## 2026-06-27 - US-007
+- What was implemented: Move (drag body, single+multi), resize via 8 handles (shapes) / 2 endpoint handles (lines), all writing live to Yjs, correct world-coord transforms.
+- Files changed:
+  - src/canvas/handles.ts (getHandles, hitTestHandle, resizePatch with clamp; lines use p1/p2)
+  - src/store/interaction.ts (added 'move'/'resize' modes; beginSelect checks handle->resize, body->move, empty->marquee; applyMove/applyResize write via doc.update from captured originals)
+  - src/canvas/elementRenderer.ts (drawHandles, screen-constant size via /zoom)
+  - src/App.tsx (render handles when single selection)
+- **Learnings for future iterations:**
+  - Move/resize capture original geometry at pointer-down (`originals` Map) and recompute from `start`+delta on each move — NOT incremental — so floating drift doesn't accumulate. Apply via `doc.update(id, patch)` which writes through Yjs (syncs to collab/persistence).
+  - Handle hit-test & body hit-test order in beginSelect: handle (only if single-selected) -> body -> empty. Clicking an unselected element selects it single AND begins a move in one gesture.
+  - Resize clamps width/height to >=1 (no flip) for MVP simplicity. Lines resize by moving whichever endpoint handle is dragged.
+  - Handles only render for single selection (`sel.size === 1`). Multi-selection shows selection boxes + move only.
+  - US-008 (text) will reuse the same move/resize/delete machinery since text is just another element type; only creation+editing differs.
+---
+
+## 2026-06-27 - US-008
+- What was implemented: Text tool + double-click to create/edit text; textarea overlay editor; Esc/click-out(blur) to finish; empty new text removed; text element (text/fontSize/strokeColor) in Yjs; move/resize (resize scales fontSize)/delete like shapes.
+- Files changed:
+  - src/store/editing.ts (EditingStore + useEditing)
+  - src/store/textEditing.ts (createTextAt, commitText w/ canvas measureText, DEFAULT_FONT_SIZE=20)
+  - src/components/TextEditor.tsx (textarea overlay positioned via worldToScreen, screen-constant font = fontSize*zoom, subscribes to engine viewport changes)
+  - src/canvas/engine.ts (subscribeViewport/notifyViewport on pan+zoom)
+  - src/canvas/handles.ts (resizePatch scales fontSize for text on resize)
+  - src/store/interaction.ts (text tool -> createTextAt + editing; bail while editing)
+  - src/components/Toolbar.tsx (added text tool 't'), src/App.tsx (dblclick create/edit, TextEditor via refs, editing subscription, skip drawing element being edited)
+  - src/store/index.ts (exports)
+- **Learnings for future iterations:**
+  - Overlays (TextEditor) need engine+doc which are created async in the effect. Pattern: keep `engineRef`/`docRef` (useRef) + a `setReady` state; pass refs to overlay components; listeners read `ref.current` at event time so they can attach once.
+  - `Partial<WhiteboardElement>` distributes into a union of Partial<each member> — you CANNOT assign a field unique to one member (fontSize) onto it. Build patches as `Record<string, number>` then `as Partial<WhiteboardElement>`. Added to patterns.
+  - The world renderer skips drawing the element currently being edited (editingId) so the canvas text doesn't show through under the textarea. Selection box + handles also hidden for the editing element.
+  - TextEditor subscribes to `engine.subscribeViewport` to reposition on pan/zoom during editing. Engine now emits viewport changes from onWheel and pan onPointerMove.
+  - Delete/Backspace handler ignores events whose target is INPUT/TEXTAREA/contenteditable, so editing text + pressing Delete won't delete elements. Tool shortcuts (Toolbar) do the same guard.
+---
+
+## 2026-06-27 - US-009
+- What was implemented: y-websocket-compatible WebSocket relay server (Node + ws). Room routing by URL path (/room/<id>), in-memory Y.Doc + shared Awareness per room, broadcasts sync + awareness updates to room members, cleans up conns + owned awareness states on disconnect, drops empty rooms. `npm run server` on PORT (default 1234). No disk persistence.
+- Files changed:
+  - server/relay.mjs (full y-websocket protocol server using yjs + y-protocols + lib0)
+  - package.json (deps: ws, y-protocols, lib0, y-websocket; devDep @types/ws)
+- Verified: two y-websocket clients in the same room — doc1 adds an element, doc2 receives it (exit 0). Server sends sync-step1 on connect; awareness tracking per-conn for clean disconnect removal.
+- **Learnings for future iterations:**
+  - **CRITICAL** y-websocket message-type constants: `messageSync=0, messageAwareness=1, messageSynced=2, messageQueryAwareness=3`. Getting these wrong (e.g. query=2) makes the client misparse the frame and throw "Unexpected end of array" in lib0/decoding. Added to patterns.
+  - The server must hold an in-memory Y.Doc per room (not a pure broadcast relay) so late-joining clients can sync existing state. "Stateless" in the PRD means no disk persistence; in-memory per-process is fine and expected (restart clears — acceptable).
+  - `y-protocols/awareness` exports the `Awareness` class, NOT `createAwareness`. Use `new Awareness(doc)`. Awareness is per-DOC (shared across all conns in the room), not per-conn.
+  - Track owned awareness clientIDs per conn (`conns.get(conn)` Set, populated in awareness 'update' from the origin) so `removeAwarenessStates` can clear them on disconnect — otherwise disconnected cursors persist (matters for US-011).
+  - The server file is server/relay.mjs (.mjs, not in src/) so it's excluded from tsc typecheck and eslint (which only cover src/**/*.ts). Verify it by running it, not via typecheck. The `npm run server` script was wired back in US-001.
+  - US-010 client: connect with `new WebsocketProvider(wsUrl, 'room/<roomId>', doc)`. The client lib is y-websocket (installed). Room id must match getRoomId() from the URL hash.
+---
+
+## 2026-06-27 - US-010
+- What was implemented: Client connects to the relay via y-websocket at ws://host/room/<roomId> (roomId from URL); real-time sync of draws/move/resize/delete; CRDT eventual consistency; auto-reconnect (y-websocket built-in).
+- Files changed:
+  - src/collab/sync.ts (attachSync: WebsocketProvider with roomname `room/<id>`; getWsUrl resolves VITE_WS_URL or ws://<host>:1234, wss for https)
+  - src/App.tsx (attach sync provider after indexeddb sync; destroy on unmount)
+  - src/collab/index.ts (exports)
+- Verified: relay + vite boot together cleanly; two-client CRDT sync proven end-to-end in US-009 node test (doc1 add -> doc2 receive). Remote updates flow through the existing observeDeep -> markDirty -> redraw path, so no renderer changes were needed. Manual two-browser-window verification still recommended.
+- **Learnings for future iterations:**
+  - Sync attaches AFTER indexeddb `whenSynced` so local state loads first (instant render), then the relay reconciles with remote peers. Both share the same Y.Doc.
+  - WebsocketProvider(url, roomname, doc) opens `url + '/' + roomname`, so pass roomname=`room/<id>` to match the server's path routing. Don't prepend room/ in the URL.
+  - y-websocket auto-reconnects by default — no extra code needed for reconnect/resync.
+  - Dev CORS/ports: client on :5173, relay on :1234. getWsUrl() defaults to ws://<hostname>:1234; set VITE_WS_URL for production (e.g. when served from same origin behind a proxy).
+  - All existing interactions (draw/move/resize/delete) already wrote through the Yjs doc (US-003..US-008), so enabling sync required NO interaction-code changes — just attaching the provider. This validates the "Yjs as single source of truth" architecture from US-003.
+---
+
+## 2026-06-27 - US-011
+- What was implemented: Multiplayer cursors & presence via Yjs awareness. Random nickname+color per client; throttled (~30fps) cursor broadcast on pointer move; remote cursors rendered as colored dot + name label; cursor removed on disconnect.
+- Files changed:
+  - src/collab/presence.ts (createIdentity, setPresence, clearPresence, getRemoteCursors)
+  - src/canvas/engine.ts (setCursorHandler, fires world-coord cursor on every pointermove)
+  - src/canvas/elementRenderer.ts (drawRemoteCursor: dot + label, screen-constant via /zoom)
+  - src/App.tsx (identity + throttled setPresence, awareness 'change' -> markDirty, render remote cursors, clearPresence on unmount)
+  - src/collab/index.ts (exports)
+- Verified end-to-end: two clients on the relay — doc2 sees doc1's {name,cursor}; after doc1 disconnects, its awareness state is cleared by the server (exit 0).
+- **Learnings for future iterations:**
+  - Use the WebsocketProvider's shared `.awareness` (per-doc, shared across the room — set up in US-009). `awareness.setLocalState({...})` broadcasts; `awareness.getStates()` is a Map<clientId, state>. Exclude `awareness.clientID` when rendering remotes.
+  - Cursor throttle: gate setPresence on `performance.now() - last >= 33` (~30fps). The engine's cursorHandler fires every pointermove; the throttle lives in App.
+  - Awareness 'change' event -> engine.markDirty() so remote cursor moves redraw. Without it, cursors only update when something else dirties the canvas.
+  - The server's per-conn owned-clientID tracking (US-009) is what removes a disconnected user's cursor — verified. clearPresence on unmount drops it immediately client-side too.
+  - Remote cursors are drawn in WORLD coords (the broadcast cursor is a world point), inside the viewport transform, with /zoom sizes so the dot/label stay screen-constant. Cursor position is therefore correct regardless of each viewer's pan/zoom.
+---
+
+## 2026-06-27 - US-012
+- What was implemented: Room link sharing — top "分享" button copies current room URL to clipboard with toast feedback; URL format /#/room/<roomId>; visiting root auto-generates a random 8-char room id and redirects.
+- Files changed:
+  - src/collab/room.ts (genRoomId, ensureRoomId — generates+redirects if no room in hash, getRoomUrl)
+  - src/components/ShareButton.tsx (copy with clipboard + legacy execCommand fallback, 2s toast)
+  - src/App.tsx (use ensureRoomId instead of getRoomId; render ShareButton)
+  - src/collab/index.ts (exports)
+- Verified: app boots with relay+vite, no errors. ensureRoomId sets location.hash on root visit; ShareButton builds `${origin}${pathname}#/room/<id>`.
+- **Learnings for future iterations:**
+  - App now calls `ensureRoomId()` at start (not getRoomId): if the hash has no room, it generates one and sets `window.location.hash = '/room/<id>'`, then returns it. The effect reads the returned id once — no re-run needed. getRoomId/getRoomUrl remain for reading the current room (ShareButton, tests).
+  - Clipboard: navigator.clipboard.writeText requires a secure context (https or localhost — fine in dev). ShareButton has a textarea+execCommand fallback for non-secure contexts.
+  - All 12 user stories now pass:true. The app is feature-complete for the MVP scope.
+---
