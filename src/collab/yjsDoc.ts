@@ -49,13 +49,22 @@ export class WhiteboardDoc {
     return ymap ? ymapToElement(ymap) : undefined
   }
 
+  /**
+   * Tag every local mutation with the local clientID as the transaction
+   * origin. This lets the local UndoManager (trackedOrigins = [clientID])
+   * capture this user's own edits without also capturing remote ones.
+   */
+  private localOrigin(): number {
+    return this.ydoc.clientID
+  }
+
   /** Insert a new element. */
   add(el: WhiteboardElement): void {
     this.ydoc.transact(() => {
       const ymap = new Y.Map<unknown>()
       writeElementToYMap(el, ymap)
       this.elements.set(el.id, ymap)
-    })
+    }, this.localOrigin())
   }
 
   /** Partially update an existing element's fields. */
@@ -66,12 +75,17 @@ export class WhiteboardDoc {
       for (const [key, value] of Object.entries(patch)) {
         if (value !== undefined) ymap.set(key, value)
       }
-    })
+    }, this.localOrigin())
   }
 
   /** Remove an element by id. */
   remove(id: string): void {
-    this.elements.delete(id)
+    // Wrap in a transaction so the deletion is captured as a single undo
+    // step by the UndoManager (a bare delete is also a no-origin op that the
+    // local manager would otherwise miss).
+    this.ydoc.transact(() => {
+      this.elements.delete(id)
+    }, this.localOrigin())
   }
 
   /** Seed a visible test element to prove the render pipeline is connected. */

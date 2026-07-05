@@ -1,41 +1,26 @@
 # Ralph Progress Log
-Started: Sun Jul  5 19:15:58 CST 2026
+Started: Sun Jul  5 19:54:35 CST 2026
+---
 
 ## Codebase Patterns
 - Quality checks: `npm run typecheck` (tsc --noEmit -p tsconfig.app.json) and `npm run lint` (eslint .). No test runner configured.
-- Element model lives in `src/collab/elements.ts` (ElementType union, per-type interfaces, WhiteboardElement union, ElementField list). Add new element types here.
-- Yjs serialization in `src/collab/yjsDoc.ts`: `ymapToElement()` reads Y.Map → plain object, `writeElementToYMap()` writes plain object → Y.Map. The `points` array is stored as a `Y.Array<number>` (flat [x,y,x,y,...]); all other fields are scalar `ymap.set`.
-- FreehandElement is NOT a ShapeElement subtype — it has no x/y/w/h geometry; bounds are computed dynamically from `points` (see `elementBounds` in `src/canvas/hitTest.ts`).
-- Rendering pipeline: `src/canvas/elementRenderer.ts` `drawElement()` switches on `el.type`; `src/canvas/engine.ts` orchestrates the rAF loop. Highlighter strokes (opacity<1) are drawn before other elements; opaque strokes after.
-- Interaction modes live in `src/store/interaction.ts` (InteractionController); tools in `src/store/tool.ts`; toolbar UI in `src/components/Toolbar.tsx`.
-- RDP simplification: `src/canvas/simplify.ts` `simplifyPoints(points, epsilon)` — applied at render time only; raw points are persisted to Yjs for CRDT integrity.
-- The PRD was reset for a re-run; the freehand feature code already exists in main from a prior run, so iterations verify + flip `passes` rather than write fresh code.
----
+- Element model lives in `src/collab/elements.ts`; Yjs serialization in `src/collab/yjsDoc.ts` (WhiteboardDoc). All canvas mutations flow through `WhiteboardDoc.add/update/remove`, which are the seams UndoManager hooks into.
+- Local mutations in WhiteboardDoc are transacted with `this.ydoc.clientID` as the transaction origin. This is what lets `localUndoManager` (trackedOrigins=[clientID]) capture only this user's edits; remote updates arrive via providers with their own origins.
+- UndoManager stack changes must dirty the canvas via `engine.markDirty()` (the rAF loop skips redraws when not dirty). The undo layer is wired in App's async setup AFTER `persistence.whenSynced` resolves, so the initial IndexedDB load is not recorded as an undo step.
+- Canvas redraw / reactivity is pull-based: stores expose `subscribe(cb)` and call `engine.markDirty()`; React UI uses small `useSyncExternalStore`-style hooks (`useTool`, etc.). Toolbar keydown handlers guard against firing while focused in INPUT/TEXTAREA/contenteditable.
 
 ## 2026-07-05 - US-001
-- Verified the freehand element type data model is fully implemented (was already present from a prior run; PRD was reset to passes:false for a re-run).
-- Files reviewed (no code changes needed): `src/collab/elements.ts` (ElementType includes 'freehand'; FreehandElement interface with id/type/strokeColor/strokeWidth/opacity/points; WhiteboardElement union; ElementField includes 'points'+'opacity'), `src/collab/yjsDoc.ts` (ymapToElement/writeElementToYMap handle freehand; points stored as Y.Array<number>, no x/y/w/h geometry fields).
-- Files changed: `scripts/ralph/prd.json` (US-001 passes → true).
+- Implemented the Yjs UndoManager layer for the undo/redo feature.
+- Files changed:
+  - `src/collab/undoManager.ts` (new): creates `localUndoManager` (trackedOrigins = Set([doc.ydoc.clientID])) and `globalUndoManager` (no origin filter), both with `captureTimeout=500`. Exposes `undo/redo/canUndo/canRedo` (local) and `globalUndo/globalRedo/canGlobalUndo/canGlobalRedo` (global), plus `subscribeUndoRedo(cb)` for reactive UI. Subscribes to `stack-item-added`/`stack-item-popped`/`stack-item-updated` on both managers to call `markDirty()` and notify subscribers. `setupUndoManagers(doc, markDirty)` returns a teardown that destroys both managers.
+  - `src/collab/yjsDoc.ts`: fixed `remove()` to wrap `elements.delete(id)` in `ydoc.transact(...)`; added `localOrigin()` returning `this.ydoc.clientID` and tagged `add`/`update`/`remove` transactions with it so the local UndoManager captures them.
+  - `src/collab/index.ts`: re-exported the undoManager public API.
+  - `src/App.tsx`: call `setupUndoManagers(doc, () => engine.markDirty())` after `engine.start()` (post-persistence-load) and destroy on cleanup.
 - Quality checks: `npm run typecheck` ✓, `npm run lint` ✓.
 - **Learnings for future iterations:**
-  - The freehand codebase is already complete in main; this run is a verification pass — check acceptance criteria against existing code before writing anything new.
-  - FreehandElement intentionally omits fillColor (unlike BaseElement) — don't try to add it.
-  - `points` is a flat interleaved array [x,y,x,y,...], not an array of {x,y} pairs.
----
-
-## 2026-07-05 - US-002
-- Verified the pen (画笔/freehand) tool is fully implemented (already present from a prior run; PRD reset to passes:false for re-run).
-- Files reviewed (no code changes needed):
-  - `src/store/tool.ts`: Tool union includes 'freehand' (plus 'highlighter','eraser').
-  - `src/components/Toolbar.tsx`: 画笔 button present — icon ✏, label '画笔', shortcut 'p'. (highlighter 🖍/h and eraser ⌫/e also present.)
-  - `src/store/interaction.ts`: freehand mode in InteractionController — onDown initializes `freehandPoints=[world.x,world.y]` and sets `preview` via makeFreehandPreview(); onMove appends `world.x,world.y` and rebuilds preview (real-time preview); onUp commits full points via `doc.add(el)` when significant. Pen uses strokeWidth=DEFAULT_STROKE_WIDTH(2), opacity=1. Tool stays active after stroke (continuous drawing) — no auto-switch to select. Esc handled in `src/App.tsx` (onEscape → toolStore.set('select')).
-  - Preview drawn via `controller.preview` in `src/App.tsx:111` using `drawElement()` (reuses existing preview mechanism).
-- Files changed: `scripts/ralph/prd.json` (US-002 passes → true).
-- Quality checks: `npm run typecheck` ✓, `npm run lint` ✓.
-- Browser verification: no dev-browser MCP tool available in this environment; manual browser verification still recommended. Code review against acceptance criteria confirms implementation.
-- **Learnings for future iterations:**
-  - The PRD criterion "笔触使用 colorStore.getStroke() 颜色" is misleading — there is NO `colorStore` in this codebase. Stroke color comes from the `DEFAULT_STROKE` constant (`#1e1e1e`) in `src/collab/elements.ts`. Treat `colorStore.getStroke()` in the PRD as referring to `DEFAULT_STROKE`.
-  - Esc-to-select and Delete-to-remove keybindings live in `src/App.tsx` (onEscape / onDelete window keydown listeners), NOT in InteractionController. They guard against firing while editing inputs/text.
-  - The freehand preview is rendered by `src/App.tsx` calling `drawElement(ctx, controller.preview, vp.zoom)` — not by a dedicated worldRenderer file. There is no `src/canvas/worldRenderer.ts`; the engine/App compose rendering.
-  - `makeFreehandPreview()` reuses `this.preview?.id ?? genId()` so the preview keeps a stable id across onMove updates (avoids re-gen churn).
+  - Critical gotcha: `Y.UndoManager` with `trackedOrigins: Set([clientID])` only captures transactions whose origin === clientID. Plain `ydoc.transact(fn)` (no origin) has origin `null`/`undefined` and would be MISSED. That's why WhiteboardDoc now passes `this.ydoc.clientID` as the second arg to `transact`. Any future mutation helper added to WhiteboardDoc MUST also use `localOrigin()` or it won't be locally undoable.
+  - `globalUndoManager` (no trackedOrigins) captures ALL transactions including remote ones; that's intentional for the Ctrl+Alt+Z global-history shortcut in US-002.
+  - `Y.UndoManager` options use `trackedOrigins` (a Set), and event names are `stack-item-added` / `stack-item-popped` / `stack-item-updated` (camelCase-ish, hyphenated). `canUndo()`/`canRedo()` are methods, not getters.
+  - Setup is deferred until after `await persistence.whenSynced` so the IndexedDB state load is not recorded as the first undo stack item — keep future undo wiring inside that same async block.
+  - `subscribeUndoRedo` is provided for US-003 toolbar button reactivity — buttons should re-render on stack changes, not just on a timer.
 ---

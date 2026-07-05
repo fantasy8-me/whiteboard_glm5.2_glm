@@ -20,6 +20,7 @@ import {
   setPresence,
 } from './collab/presence'
 import { attachSync } from './collab/sync'
+import { setupUndoManagers } from './collab/undoManager'
 import type { WebsocketProvider } from 'y-websocket'
 import { TextEditor } from './components/TextEditor'
 import { Toolbar } from './components/Toolbar'
@@ -49,6 +50,7 @@ function App() {
     let unsubTool: (() => void) | null = null
     let unsubEdit: (() => void) | null = null
     let unsubAwareness: (() => void) | null = null
+    let teardownUndo: (() => void) | null = null
 
     const roomId = ensureRoomId()
 
@@ -117,6 +119,10 @@ function App() {
       })
       engine.start()
       engine.markDirty()
+
+      // Wire the Yjs UndoManagers now that the doc is loaded and the engine
+      // exists. Stack changes dirty the canvas so undos/redraws are visible.
+      teardownUndo = setupUndoManagers(doc, () => engine!.markDirty())
 
       engineRef.current = engine
       docRef.current = doc
@@ -202,6 +208,7 @@ function App() {
       unsubTool?.()
       unsubEdit?.()
       unsubAwareness?.()
+      teardownUndo?.()
       engine?.stop()
       if (syncProvider) {
         clearPresence(syncProvider.awareness)
